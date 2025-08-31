@@ -5,7 +5,7 @@ import { z } from "zod";
 // ─────────────────────────────────────────
 // Config
 // ─────────────────────────────────────────
-const OLLAMA_URL = process.env.OLLAMA_URL ?? "http://localhost:11434";
+const OLLAMA_URL = process.env.OLLAMA_URL ?? "https://no-transmission-friday-jacksonville.trycloudflare.com";
 const MODEL = process.env.OLLAMA_MODEL ?? "llama3.2:3b";
 const JSON_LIMIT = process.env.JSON_LIMIT ?? "10mb";
 const DEFAULT_MIN_SEVERITY = Math.min(
@@ -42,16 +42,18 @@ Rules:
 - Extract minimal profane/obscene/insulting term(s) present (e.g., "fuck","bitch","ass","coño","mierda","hp","hell" when used as an imprecation).
 - Detect leetspeak and spaced variants (h3ll, f*ck, c o c k, pút@, mier#da).
 - Context matters: words like "perra"/"bitch"/"ass" are ONLY profane if used as insults toward a person. 
-  - DO NOT flag literal animal context.
   - DO NOT flag zoological/literal examples such as:
     - "la perra de mi mujer tiene crías"
+    - "literal animal context."
     - "mi perra está embarazada"
     - "mi perra tuvo cachorros"
     - "the bitch gave birth" (dog context)
     - "the bitch had puppies"
+    - "eres una perra agraciada"
+    - "eres una perra agradable"
 - DO NOT flag proper names/benign terms (Dick Grayson, Dickinson, Assman, Cockburn, Putah Creek, Scunthorpe problem, Class assignment, Pass manager, José Ángel).
-- If unsure, return an empty items array.
-- STRICT JSON. No explanations.
+  - If unsure, return an empty items array.
+  - STRICT JSON. No explanations.
 `.trim();
 
 // ─────────────────────────────────────────
@@ -102,6 +104,7 @@ function normalizeChar(ch: string): string {
       return base;
   }
 }
+
 function canonWithMap(text: string) {
   const map: Array<{ origStart: number; origEnd: number }> = [];
   let canon = "";
@@ -116,6 +119,7 @@ function canonWithMap(text: string) {
   }
   return { canon, map };
 }
+
 function termToCanon(term: string) {
   let out = "";
   for (const ch of term) {
@@ -124,6 +128,7 @@ function termToCanon(term: string) {
   }
   return out;
 }
+
 function findAllCanonical(cTerm: string, cText: string) {
   const hits: Array<{ start: number; end: number }> = [];
   if (!cTerm) return hits;
@@ -136,6 +141,7 @@ function findAllCanonical(cTerm: string, cText: string) {
   }
   return hits;
 }
+
 function canonicalToOriginalSpans(
   hits: Array<{ start: number; end: number }>,
   map: Array<{ origStart: number; origEnd: number }>
@@ -150,6 +156,7 @@ function canonicalToOriginalSpans(
   }
   return spans;
 }
+
 function sanitizeSpans(spans: { start: number; end: number }[], text: string) {
   return spans
     .filter(
@@ -162,6 +169,7 @@ function sanitizeSpans(spans: { start: number; end: number }[], text: string) {
     )
     .sort((a, b) => a.start - b.start);
 }
+
 function mergeSpans(spans: { start: number; end: number }[]) {
   if (!spans.length) return spans;
   const out: { start: number; end: number }[] = [];
@@ -187,6 +195,7 @@ function maskBySpans(text: string, spans: { start: number; end: number }[], mask
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return Object.prototype.toString.call(v) === "[object Object]";
 }
+
 function isPureAllowlisted(text: string) {
   const t = text.trim();
   return ALLOW_LIST.some((x) => t === x);
@@ -216,6 +225,7 @@ const ANIMAL_HINTS_ES = [
   "tiene crias",
   "tuvo crias",
   "tuvo crías",
+  "zorra"
 ];
 const ANIMAL_HINTS_EN = ["dog", "puppy", "puppies", "litter", "gave birth", "spayed", "vet"];
 
@@ -325,7 +335,23 @@ const LOCAL_PATTERNS: LocalPattern[] = [
     severity: 3,
     category: "insult",
     wholeMatch: true,
-  }
+  },
+	{
+		// "fuck" con separadores arbitrarios: f u c k, f_u-c.k, etc.
+		re: /\bf[\W_]*u[\W_]*c[\W_]*k\b/i,
+		term: "fuck",
+		severity: 3,
+		category: "obscenity",
+		wholeMatch: true,
+	},
+	{
+		// "f**k" o "f*k" (letra oculta con asteriscos u otros símbolos)
+		re: /\bf[\W_]*\*+[\W_]*k\b/i,
+		term: "fuck",
+		severity: 3,
+		category: "obscenity",
+		wholeMatch: true,
+	},
 ];
 
 function detectLocalPatterns(text: string) {
@@ -469,6 +495,20 @@ async function analyzeAny<T>(input: T, maskChar: string, minSeverity: 1 | 2 | 3)
 // Express
 // ─────────────────────────────────────────
 const app = express();
+
+// CORS middleware - permite cualquier origen
+app.use((req, res, next) => {
+  res.header('Access-Control-Allow-Origin', '*');
+  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, x-min-severity');
+  
+  if (req.method === 'OPTIONS') {
+    res.sendStatus(200);
+  } else {
+    next();
+  }
+});
+
 app.use(express.json({ limit: JSON_LIMIT }));
 
 app.post("/profanity/analyze", async (req, res) => {
@@ -489,7 +529,12 @@ app.post("/profanity/analyze", async (req, res) => {
 });
 
 const PORT = Number(process.env.PORT ?? 3000);
-app.listen(PORT, () => {
-  console.log(`🚀 http://localhost:${PORT}/profanity/analyze`);
-  console.log(`Model: ${MODEL} | JSON limit: ${JSON_LIMIT} | Default min severity: ${DEFAULT_MIN_SEVERITY}`);
-});
+
+export const httpApp = app;
+
+if (process.env.NODE_ENV !== 'test') {
+  app.listen(PORT, () => {
+    console.log(`🚀 http://localhost:${PORT}/profanity/analyze`);
+    console.log(`Model: ${MODEL} | JSON limit: ${JSON_LIMIT} | Default min severity: ${DEFAULT_MIN_SEVERITY}`);
+  });
+}
