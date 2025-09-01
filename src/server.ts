@@ -282,6 +282,8 @@ function humanScore(text: string, start: number, end: number) {
 }
 function keepAmbiguousByContext(term: string, text: string, span: { start: number; end: number }) {
   const t = term.toLowerCase();
+  // Solo "perra", "bitch" y "ass" son ambiguos (pueden ser animales o insultos)
+  // Palabras como "maldito", "asqueroso", etc. siempre son profanas
   const ambiguous = t === "perra" || t === "bitch" || t === "ass";
   if (!ambiguous) return true;
 
@@ -350,6 +352,22 @@ const LOCAL_PATTERNS: LocalPattern[] = [
 		term: "fuck",
 		severity: 3,
 		category: "obscenity",
+		wholeMatch: true,
+	},
+	{
+		// "maldito" y variantes
+		re: /\bmaldito[as]?\b/i,
+		term: "maldito",
+		severity: 2,
+		category: "insult",
+		wholeMatch: true,
+	},
+	{
+		// "asqueroso" y variantes
+		re: /\basqueros[oa][s]?\b/i,
+		term: "asqueroso",
+		severity: 2,
+		category: "insult",
 		wholeMatch: true,
 	},
 ];
