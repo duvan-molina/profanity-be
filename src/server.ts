@@ -5,7 +5,7 @@ import { z } from "zod";
 // ─────────────────────────────────────────
 // Config
 // ─────────────────────────────────────────
-const OLLAMA_URL = process.env.OLLAMA_URL ?? "https://no-transmission-friday-jacksonville.trycloudflare.com";
+const OLLAMA_URL = process.env.OLLAMA_URL ?? "https://rev-useful-gloves-laughing.trycloudflare.com";
 const MODEL = process.env.OLLAMA_MODEL ?? "llama3.2:3b";
 const JSON_LIMIT = process.env.JSON_LIMIT ?? "10mb";
 const DEFAULT_MIN_SEVERITY = Math.min(
@@ -75,7 +75,7 @@ type ProfanityResult<T> = {
   original: T;
   censored: T;
   has_profanity: boolean;
-  sensitivity: { max: 1 | 2 | 3 | null; counts: { "1": number; "2": number; "3": number } };
+  sensitivity: Array<{ swearWord: string; sensitivity: 1 | 2 | 3; textOriginal: string }>;
 };
 
 // ─────────────────────────────────────────
@@ -379,9 +379,10 @@ async function analyzeTextWithLLM(
   spans_censored: { start: number; end: number }[];
   has_profanity: boolean;
   max_severity: 1 | 2 | 3 | null;
+  word_sensitivities: Array<{ swearWord: string; sensitivity: 1 | 2 | 3; textOriginal: string }>;
 }> {
   if (isPureAllowlisted(text)) {
-    return { items_all: [], spans_censored: [], has_profanity: false, max_severity: null };
+    return { items_all: [], spans_censored: [], has_profanity: false, max_severity: null, word_sensitivities: [] };
   }
 
   // 0) Patrones locales (censura directa)
@@ -408,7 +409,7 @@ async function analyzeTextWithLLM(
 
   const data = await res.json();
   const raw = String(data?.response ?? "").trim();
-  if (!raw) return { items_all: [], spans_censored: local, has_profanity: local.length > 0, max_severity: null };
+  if (!raw) return { items_all: [], spans_censored: local, has_profanity: local.length > 0, max_severity: null, word_sensitivities: [] };
 
   let parsed: unknown;
   try {
@@ -417,11 +418,11 @@ async function analyzeTextWithLLM(
     const s = raw.indexOf("{");
     const e = raw.lastIndexOf("}");
     if (s >= 0 && e > s) parsed = JSON.parse(raw.slice(s, e + 1));
-    else return { items_all: [], spans_censored: local, has_profanity: local.length > 0, max_severity: null };
+    else return { items_all: [], spans_censored: local, has_profanity: local.length > 0, max_severity: null, word_sensitivities: [] };
   }
 
   const ok = ItemsSchema.safeParse(parsed);
-  if (!ok.success) return { items_all: [], spans_censored: local, has_profanity: local.length > 0, max_severity: null };
+  if (!ok.success) return { items_all: [], spans_censored: local, has_profanity: local.length > 0, max_severity: null, word_sensitivities: [] };
 
   const items = ok.data.items;
 
@@ -450,9 +451,49 @@ async function analyzeTextWithLLM(
   const spans_censored = mergeSpans(sanitizeSpans(spans_all_sources, text));
 
   const has_after_rules = keptItems.length > 0 || local.length > 0;
-  const max = keptItems.length ? (keptItems.reduce((m, s) => Math.max(m, s.severity), 1) as 1 | 2 | 3) : null;
+  const max = keptItems.length ? (Math.max(...keptItems.map(s => s.severity)) as 1 | 2 | 3) : null;
 
-  return { items_all: items, spans_censored, has_profanity: has_after_rules, max_severity: max };
+  // Create word sensitivities array
+  const word_sensitivities: Array<{ swearWord: string; sensitivity: 1 | 2 | 3; textOriginal: string }> = [];
+  
+  // Add LLM detected items that passed context filtering
+  for (const item of keptItems) {
+    // Find the actual text that was detected in the original text
+    const cTerm = termToCanon(item.term);
+    const { canon, map } = canonWithMap(text);
+    const hits = findAllCanonical(cTerm, canon);
+    const spans = canonicalToOriginalSpans(hits, map);
+    
+    for (const span of spans) {
+      const originalText = text.slice(span.start, span.end);
+      const censoredText = '*'.repeat(originalText.length);
+      word_sensitivities.push({
+        swearWord: censoredText,
+        sensitivity: item.severity as 1 | 2 | 3,
+        textOriginal: originalText
+      });
+    }
+  }
+  
+  // Add local pattern detections
+  const localDetections = detectLocalPatterns(text).filter(s => s.severity >= minSeverity);
+  for (const localItem of localDetections) {
+    // Find the original text for local patterns
+    const pattern = LOCAL_PATTERNS.find(p => p.term === localItem.term);
+    if (pattern) {
+      const matches = Array.from(text.matchAll(new RegExp(pattern.re.source, pattern.re.flags.replace('g', '') + 'g')));
+      for (const match of matches) {
+        const censoredText = '*'.repeat(match[0].length);
+        word_sensitivities.push({
+          swearWord: censoredText,
+          sensitivity: localItem.severity as 1 | 2 | 3,
+          textOriginal: match[0]
+        });
+      }
+    }
+  }
+
+  return { items_all: items, spans_censored, has_profanity: has_after_rules, max_severity: max, word_sensitivities };
 }
 
 // ─────────────────────────────────────────
@@ -462,16 +503,13 @@ async function analyzeAny<T>(input: T, maskChar: string, minSeverity: 1 | 2 | 3)
   const clone: any =
     typeof structuredClone === "function" ? structuredClone(input) : JSON.parse(JSON.stringify(input));
   let hasAny = false;
-  let globalMax: 1 | 2 | 3 | null = null;
-  const counts = { "1": 0, "2": 0, "3": 0 };
+  const allWordSensitivities: Array<{ swearWord: string; sensitivity: 1 | 2 | 3; textOriginal: string }> = [];
 
   async function walk(node: any): Promise<any> {
     if (typeof node === "string") {
       const res = await analyzeTextWithLLM(node, minSeverity);
-      for (const it of res.items_all) counts[String(it.severity) as "1" | "2" | "3"]++;
-      if (res.max_severity !== null) {
-        globalMax = globalMax === null ? res.max_severity : (Math.max(globalMax, res.max_severity) as 1 | 2 | 3);
-      }
+      // Add word sensitivities from this text analysis
+      allWordSensitivities.push(...res.word_sensitivities);
       if (res.has_profanity) hasAny = true;
       return maskBySpans(node, res.spans_censored, maskChar);
     }
@@ -488,7 +526,7 @@ async function analyzeAny<T>(input: T, maskChar: string, minSeverity: 1 | 2 | 3)
 
   await walk(clone);
 
-  return { original: input, censored: clone, has_profanity: hasAny, sensitivity: { max: globalMax, counts } };
+  return { original: input, censored: clone, has_profanity: hasAny, sensitivity: allWordSensitivities };
 }
 
 // ─────────────────────────────────────────
