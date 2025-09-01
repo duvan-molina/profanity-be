@@ -5,7 +5,7 @@ import { z } from "zod";
 // ─────────────────────────────────────────
 // Config
 // ─────────────────────────────────────────
-const OLLAMA_URL = process.env.OLLAMA_URL ?? "https://rev-useful-gloves-laughing.trycloudflare.com";
+const OLLAMA_URL = process.env.OLLAMA_URL ?? "https://atlantic-academics-collector-tr.trycloudflare.com";
 const MODEL = process.env.OLLAMA_MODEL ?? "llama3.2:3b";
 const JSON_LIMIT = process.env.JSON_LIMIT ?? "10mb";
 const DEFAULT_MIN_SEVERITY = Math.min(
@@ -370,6 +370,14 @@ const LOCAL_PATTERNS: LocalPattern[] = [
 		category: "insult",
 		wholeMatch: true,
 	},
+  // mama esta presa y de rodilla
+  {
+    re: /\bmama\s+esta\s+presa\s+y\s+de\s+rodilla\b/i,
+    term: "mama esta presa y de rodilla",
+    severity: 3,
+    category: "insult",
+    wholeMatch: true,
+  },
 ];
 
 function detectLocalPatterns(text: string) {
