@@ -1,11 +1,13 @@
 // src/server.ts
+import "dotenv/config";
 import express from "express";
 import { z } from "zod";
 
 // ─────────────────────────────────────────
 // Config
 // ─────────────────────────────────────────
-const OLLAMA_URL = process.env.OLLAMA_URL ?? "https://atlantic-academics-collector-tr.trycloudflare.com";
+console.log("OLLAMA_URL ==>", process.env.OLLAMA_URL);
+const OLLAMA_URL = process.env.OLLAMA_URL ?? "http://localhost:11434";
 const MODEL = process.env.OLLAMA_MODEL ?? "llama3.2:3b";
 const JSON_LIMIT = process.env.JSON_LIMIT ?? "10mb";
 const DEFAULT_MIN_SEVERITY = Math.min(
